@@ -294,3 +294,160 @@ NOT fix a 50/50 boundary race, and loosening further (e.g. ±5) would mask
 real damage regressions — do not widen it. Note also that manual golden
 checks must use the canonical flags (`--headless --fixed-fps 60`): the
 checkpoints are frame-indexed and headless frames otherwise run uncapped.
+
+## D15 — Arrival is a GOAP state transition, not a unit signal
+
+**Decision:** after PR #239 review (rafaelcastrocouto), the arrival dispatch
+introduced by the Track B signal fix was REPLACED. `Collisions` no longer
+calls `unit1.on_arrive()` and nothing connects `unit_arrived`. Arrival is
+detected in the single collision/movement loop and turned into state:
+`ArriveAtDestination.advance_path(unit)` (renamed from `on_arrive`) advances
+the path on a waypoint, or — on the FINAL arrival — latches
+`has_path=false`, `has_destiny=false`, `arrived_at_destination=true` and
+stops the unit. The five actions that had `on_arrive` hooks (`GetLumber`,
+`Hide`, `ReturnLumber`, `Retreat`, `Order`) drive their effects from
+`perform()` behind per-action latches (`cutting`, `is_hiding`,
+`returning_wood`, `arrived_at_retreat`, `after_arive`), gated on the FINAL
+arrival. Supporting changes: `Move.move`/`Navigate.follow_path` reset
+`arrived_at_destination` on any newly issued movement, and `Move.stop` clears
+`has_destiny` (previously never cleared), so the planner orders
+`Navigate > Move` deterministically. Also added: a bounded per-agent
+execution history (`Agent.record_event`) recording goal/plan/action
+transitions plus movement/arrival/service sub-events, so tests and
+`--freeze-report` can verify units perform the expected sequence.
+
+**Alternatives:** keep the signal dispatch (rejected — per the review, using
+`unit1.on_arrive` is a move backwards; movement checks must stay in one loop
+with global GOAP calls, not distributed via per-agent Godot signals); keep
+hooks but fire them only on final arrival via a global `Goap.arrive(unit)`
+call (rejected — still a distributed callback; the state latch keeps one
+source of truth and lets effects ride the plan system).
+
+**Why:** the old hooks fired on EVERY route waypoint, so multi-waypoint
+movements could deliver wood, hide, retreat-complete, or conquer before
+reaching the actual destination; and hook dispatch duplicated the planner's
+job of sequencing actions. The stagger cost is accepted: arrival effects now
+run on the agent's next turn (up to ~116 ms after the collision), while
+collision detection, path advancement, and targeting stay immediate.
+
+**Consequences:** `Unit.on_arrive()`/`unit_arrived` remain declared/emitted
+but unwired (like `unit_move_ended`) — do not rewire them. The old `agent.gd`
+signal connection, `Agent.on_arrive`, and every action `on_arrive` hook are
+gone; `tests/unit/test_arrival_dispatch.gd` pins the absence via a source
+lint. Golden replay unchanged; boot smoke unchanged.
+
+## D16 — Editor mode buttons: an off-signal is a group switch, not a deselect
+
+**Decision:** `editor_ui.gd::_on_mode_toggled(active, mode_name)` emits
+`mode_requested(mode_name)` when `active`, and on `active == false` emits `""`
+**only when the button's `ButtonGroup` has no pressed button left**
+(`group.get_pressed_button() == null`). One user action produces exactly one
+mode signal, and button/tool-box visibility is decided once, in
+`set_mode_active()`.
+
+**Why:** Godot's press path unpresses the previously lit group member *before*
+the newly pressed button reports its own `toggled(true)`
+(`BaseButton::_unpress_group()`; `get_pressed_button()` is a live scan of the
+group in 4.7.2 — `base_button.cpp:723-730`, a loop returning the first
+`is_pressed()`, with no cached "current" member to go stale). The previous
+one-liner, `mode_requested.emit(mode_name if active else "")`, read that
+outgoing `toggled(false)` as "drop every mode": `_set_mode("")` ran
+**re-entrantly inside the press**, its `set_mode_active(previous, false)`
+cleared the button that was mid-press, so the incoming button's own signal
+arrived as `toggled(false)` and the editor landed in `mode == ""` — the state
+that hides every tool box. Owner report: "clicking Buildings shows no buildings
+options". Lanes and Tiles looked fine only because their number-key shortcuts
+bypass the `ButtonGroup`. Measured with a clean (non-re-entrant) probe on
+4.7.2: `set_pressed(true)` on an unlit grouped button emits
+`toggled(prev, false)` then `toggled(new, true)`, with the group already
+pointing at the new button during the first emission.
+
+**Consequences:** do not re-fix this by special-casing one mode button or by
+deferring the emission — the guard is engine semantics. `allow_unpress = true`
+keeps the real deselect (re-click the lit mode) working: the group is then
+empty and `""` is still emitted, as are Escape and the number key. Host-driven
+lit-state changes go through `set_pressed_no_signal()`, which emits nothing, so
+GUI and host cannot ping-pong. Pinned by
+`tests/unit/test_map_editor_tools.gd::_test_mode_button_press`, which drives
+the buttons through a real `Button.set_pressed()` — the only route that can
+reproduce the defect, since `push_input` cannot toggle a grouped button.
+
+## D17 — Editor right-click picks a building by its selection footprint
+
+**Decision:** `map_editor.gd::_buildings_pick()` measures the right-press
+against the building's **selection footprint** — `collisions/select`'s position
+and circle radius, held as `selection_position` / `selection_radius`, scaled
+into viewport space by the canvas transform — with the distance to the ring
+edge floored at 0. Selection data is filled by the game's own loader,
+`Collisions.setup(building)`, on map install and on placement. `_drag_move`
+applies the `grab_offset` recorded at the grab (press point → origin) so a
+footprint grab does not jump the origin under the cursor, while the 64px snap
+still runs on the origin.
+
+**Why:** the pick compared the press to `node.position` only. A tower's
+selection circle (r=45) is centred 20px above the origin and its art reaches
+~68px above it, so a click on the visible body of a zoomed-in building measured
+51-68 viewport px from the origin — outside the 48px reach — and the refusal
+was silent, which read as "right-click can't select buildings". In-game
+click-select already uses this footprint (`controls/selection.gd`:
+`global_position + selection_position` through `Utils.circle_point_collision`),
+so mirroring it keeps editor picking and gameplay picking the same shape
+instead of inventing a third rule. `Collisions.setup()` is a pure data copy —
+no quadtree insert, no `WorldState` write, no `map_manager` — so the editor may
+run it on its own map copy without touching gameplay.
+
+**Consequences:** stored positions are unchanged (`best["orig"]` is still
+`node.position`), so dragging, snapping, saving, loading and the golden replay
+are untouched; only what the pick *measures* changed. `_sync_one_building_selection`
+skips nodes with no `selection_radius` (not Unit-derived) because
+`Collisions.setup()` dereferences `select.shape.radius` unguarded — a
+non-`CircleShape2D` select shape would error there. A near-miss press now logs
+the distance ("Nearest building is 159 px away - right-click within 48 px to
+grab it.") in the same viewport pixels the pick compared, instead of refusing
+in silence. `Utils.click_distance()` is origin-based and deliberately **not**
+mirrored: it is an attack-range helper, not a click-select helper. Pinned by
+`_test_building_footprint_pick` (ring grab out of origin reach, drag delta,
+grid snap, one undo action, near-miss log).
+
+## D18 — Map-editor building color is derived from the saved `team`, not from saved sprite overrides
+
+**Decision:** a building's editor color is produced by applying
+`BuildingLogic.apply_editor_team_visuals` — the same `sprites/body` animation swap
+(`"default"` / `"red"` / `"neutral"`) the placement paths already use — at two
+points: when the scaffold builds a new map (`map_scaffold.gd::_add_building`), and
+when any map is installed in the runtime editor
+(`map_editor.gd::_install_map` -> `_sync_building_team_visuals`, walking
+`buildings/<team>/<building>` and reading each building's own `team`). Sprite
+overrides inside a building instance are **not** persisted, and ownership of an
+instanced subtree is **not** widened to make them persist.
+
+**Why:** "New map" set `team` on all ten scaffold buildings but recolored no
+sprite, and every building scene ships the blue `"default"` animation, so a fresh
+map — red castle included — came into the editor all blue. Persisting the recolor
+is not available on these save paths: `PackedScene.pack()` writes overrides only
+for nodes the packed root OWNS, and a building instance's sprites belong to the
+instance. Measured on 4.7.2: `animation`, `visible` and `z_index` set on a
+grandchild are all dropped across save+reload (the saved map holds zero
+`animation =` lines and no instance-internal node blocks); only the instance
+ROOT's `position`/`team`/`subtype` survive. The shipping maps do carry red/neutral
+sprites in their files because they were authored in the Godot editor, which
+tracks instance overrides — a runtime-built tree cannot reproduce that. Widening
+ownership to flatten instance internals is the tempting wrong fix: it is what
+produced the original "name clashes with buildings/blue/castle/hud" load errors
+`map_scaffold.gd::_assign_owner` exists to avoid. `team` on the instance root is
+therefore the durable color source, and the game already treats it that way
+(`map_manager.setup_buildings` -> `Unit.reset_unit` -> `setup_team` -> `set_anim`),
+so gameplay colors were never broken — only the editor previews were.
+
+**Consequences:** a saved map reopened in the runtime editor is recolored on
+install; a saved map opened in the **Godot editor's dock** still shows the shipped
+blue art until the game boots (the owner chose to keep the recolor scoped to the
+map editors on 2026-11-29 rather than recoloring in `map/maps/base_map.gd`
+`_ready()` for every map load, which would put editor preview logic in the
+gameplay load path). Pinned by `tests/unit/test_map_editor.gd::_test_scaffold_team_colors`
+(all ten scaffold colors, each wanted animation really present in its
+`SpriteFrames`, expectations checked against `one_lane_map.tscn`, plus
+`team='red'` survives while the sprite override does not) and
+`tests/unit/test_map_editor_tools.gd::_test_building_team_colors` (New map colors,
+and an install whose sprites were pushed back to the shipped defaults recolors
+from `team`).
