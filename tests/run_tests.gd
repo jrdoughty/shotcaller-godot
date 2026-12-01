@@ -3,8 +3,8 @@ extends Node
 # Keep suite registration explicit so the headless run order is predictable.
 #
 # PORT NOTE: contrary to the interim deferral (DECISIONS.md D11), the full
-# CI-verified suite is active again on the post-restructure base (D12): all 25
-# test classes below are registered and run, and EXPECTED_UNIT_TESTS in
+# CI-verified suite is active again on the post-restructure base (D12): every
+# test class below is registered and run, and EXPECTED_UNIT_TESTS in
 # run_suite.sh pins the assertion count. Adding a test file requires an entry
 # here AND a _run_suite(...) call below.
 
@@ -19,6 +19,7 @@ const HelpersTests = preload("res://tests/unit/test_helpers.gd")
 const PlannerTests = preload("res://tests/unit/test_planner.gd")
 const PlannerRealActionsTests = preload("res://tests/unit/test_planner_real_actions.gd")
 const AgentSignalsTests = preload("res://tests/unit/test_agent_signals.gd")
+const AgentHistoryTests = preload("res://tests/unit/test_agent_history.gd")
 const AgentTargetTests = preload("res://tests/unit/test_agent_target.gd")
 const AgentTacticTests = preload("res://tests/unit/test_agent_tactic.gd")
 var ActionLifecyclesTests = load("res://tests/unit/test_action_lifecycles.gd")
@@ -36,6 +37,13 @@ const StateKeysTests = preload("res://tests/unit/test_state_keys.gd")
 const GoapContractLintTests = preload("res://tests/unit/test_goap_contract_lint.gd")
 const GoapIndexTests = preload("res://tests/unit/test_goap_index.gd")
 const WorldStateTimersTests = preload("res://tests/unit/test_world_state_timers.gd")
+const MapEditorTests = preload("res://tests/unit/test_map_editor.gd")
+const LaneLogicTests = preload("res://tests/unit/test_lane_logic.gd")
+const BuildingLogicTests = preload("res://tests/unit/test_building_logic.gd")
+const TileBrushLogicTests = preload("res://tests/unit/test_tile_brush_logic.gd")
+const MapLoaderTests = preload("res://tests/unit/test_map_loader.gd")
+const MapStoreTests = preload("res://tests/unit/test_map_store.gd")
+const MapEditorToolsTests = preload("res://tests/unit/test_map_editor_tools.gd")
 const GoapIndex = preload("res://tools/goap_index.gd")
 
 var tests_run := 0
@@ -70,6 +78,7 @@ func _ready() -> void:
 	_run_suite("Planner", PlannerTests)
 	_run_suite("PlannerRealActions", PlannerRealActionsTests)
 	_run_suite("AgentSignals", AgentSignalsTests)
+	_run_suite("AgentHistory", AgentHistoryTests)
 	_run_suite("AgentTarget", AgentTargetTests)
 	_run_suite("AgentTactic", AgentTacticTests)
 	_run_suite("ActionLifecycles", ActionLifecyclesTests)
@@ -87,6 +96,13 @@ func _ready() -> void:
 	_run_suite("GoapContractLint", GoapContractLintTests)
 	_run_suite("GoapIndex", GoapIndexTests)
 	_run_suite("WorldStateTimers", WorldStateTimersTests)
+	_run_suite("MapEditor", MapEditorTests)
+	_run_suite("LaneLogic", LaneLogicTests)
+	_run_suite("BuildingLogic", BuildingLogicTests)
+	_run_suite("TileBrushLogic", TileBrushLogicTests)
+	_run_suite("MapLoader", MapLoaderTests)
+	_run_suite("MapStore", MapStoreTests)
+	_run_suite("MapEditorTools", MapEditorToolsTests)
 
 	# Machine-checkable completion token: run_suite.sh verifies this line
 	# against the pinned EXPECTED_UNIT_TESTS count in a separate file, so a
